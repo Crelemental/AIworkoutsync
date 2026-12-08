@@ -1,4 +1,5 @@
 import os
+import argparse
 import logging
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -61,7 +62,11 @@ def sync_activities(client, start_str, today_str):
 
 
 def main():
-    logging.info("Starting daily Garmin sync...")
+    parser = argparse.ArgumentParser(description="Sync Garmin activities and daily wellness into the year JSONL files.")
+    parser.add_argument("--today", action="store_true",
+                        help="Quick intraday sync: new activities plus today's wellness so far (marked partial_day)")
+    args = parser.parse_args()
+    logging.info("Starting quick intraday Garmin sync..." if args.today else "Starting daily Garmin sync...")
 
     client = Garmin(os.getenv("GARMIN_EMAIL"), os.getenv("GARMIN_PASSWORD"))
     client.login(os.path.expanduser("~/.garminconnect"))
@@ -76,8 +81,12 @@ def main():
 
     sync_activities(client, start.isoformat(), today.isoformat())
 
-    # Wellness stops at yesterday: today's stats aren't complete yet when this runs at 4 AM
-    sync_wellness(client, start, today - timedelta(days=1))
+    if args.today:
+        # Last night's sleep, HRV and readiness plus the day so far; the 4 AM run replaces it with the full day
+        sync_wellness(client, today, today, partial=True)
+    else:
+        # Wellness stops at yesterday: today's stats aren't complete yet when this runs at 4 AM
+        sync_wellness(client, start, today - timedelta(days=1))
 
 
 if __name__ == "__main__":

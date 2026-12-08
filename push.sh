@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Push the year JSONL files to the Obsidian vault on the target PC.
+# Push the year JSONL files and garmin-rollups.md to the Obsidian vault on the target PC.
 # Safe to run often: it does nothing if nothing changed since the last successful push,
 # and if the PC is off it just logs one line and tries again on the next run.
 #
@@ -23,10 +23,11 @@ fi
 
 shopt -s nullglob
 files=("$OUT"/*.jsonl)
+[[ -f "$OUT/garmin-rollups.md" ]] && files+=("$OUT/garmin-rollups.md")
 (( ${#files[@]} )) || exit 0
 
 # Skip if no file is newer than the last successful push
-if [[ -f "$STAMP" ]] && [[ -z "$(find "$OUT" -maxdepth 1 -name '*.jsonl' -newer "$STAMP" -print -quit)" ]]; then
+if [[ -f "$STAMP" ]] && [[ -z "$(find "$OUT" -maxdepth 1 \( -name '*.jsonl' -o -name 'garmin-rollups.md' \) -newer "$STAMP" -print -quit)" ]]; then
     exit 0
 fi
 

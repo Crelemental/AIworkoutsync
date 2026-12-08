@@ -291,8 +291,11 @@ def _weigh_ins(client, start, end):
     return result
 
 
-def sync_wellness(client, start, end):
-    """Rebuild wellness lines for every date from start to end (inclusive) and merge them into the year files."""
+def sync_wellness(client, start, end, partial=False):
+    """Rebuild wellness lines for every date from start to end (inclusive) and merge them into the year files.
+
+    partial=True marks the lines "partial_day" (today so far); the next full sync rebuilds them without it.
+    """
     weights = _weigh_ins(client, start, end)
     by_year = {}
     total_days = (end - start).days + 1
@@ -302,6 +305,8 @@ def sync_wellness(client, start, end):
         record = build_daily_wellness(client, date_str)
         if record:
             record["body_weight"] = weights.get(date_str)
+            if partial:
+                record["partial_day"] = True
             by_year.setdefault(day.year, {})[date_str] = record
         if n % 30 == 0 or n == total_days:
             logging.info(f"Wellness progress: {n}/{total_days} days fetched (through {date_str})")
