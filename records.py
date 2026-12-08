@@ -5,6 +5,10 @@ from datetime import datetime, timezone
 
 METERS_PER_MILE = 1609.34
 FEET_PER_METER = 3.28084
+GRAMS_PER_POUND = 453.592
+
+# Seconds after a strength set still counted toward its peak HR (HR keeps climbing after the last rep)
+SET_HR_LAG_SECS = 20
 
 # Run/walk detection segments shorter than this are treated as noise and merged into the previous segment
 MIN_SEGMENT_SECS = 20
@@ -223,6 +227,82 @@ def _run_walk(client, act_id):
     return result
 
 
+def _exercise_label(exercises):
+    """Garmin's best guess at the exercise, e.g. "Lat Pulldown", with its confidence (100 if you edited it in the app)."""
+    if not exercises:
+        return None, None
+    top = max(exercises, key=lambda e: e.get("probability") or 0)
+    raw = top.get("name") or top.get("category")
+    if not raw or raw == "UNKNOWN":
+        return None, None
+    return raw.replace("_", " ").title(), safe_round(top.get("probability"), 0)
+
+
+def _strength_sets(client, act_id):
+    """Every working set with exercise, reps, weight and the HR it peaked at, plus the rest after it.
+
+    HR lags effort, so a set's peak usually lands 5-20 seconds after the last rep: peak_hr covers
+    the set plus SET_HR_LAG_SECS after it (cut short if the next set starts sooner).
+    """
+    data = _try("exercise sets", act_id, lambda: client.get_activity_exercise_sets(act_id), {}) or {}
+    raw = sorted(data.get("exerciseSets") or [], key=lambda s: s.get("startTime") or "")
+    if not any(s.get("setType") == "ACTIVE" for s in raw):
+        return None
+
+    points = [(p[0], p[1]) for p in (_stream(client, act_id) or []) if p[1]]
+    t0 = _gmt_secs(raw[0]["startTime"])
+    sets = []
+    for i, s in enumerate(raw):
+        if s.get("setType") != "ACTIVE":
+            continue
+        start = _gmt_secs(s["startTime"])
+        dur = s.get("duration") or 0
+        nxt = next((_gmt_secs(r["startTime"]) for r in raw[i + 1:] if r.get("setType") == "ACTIVE"), None)
+        hr_end = start + dur + SET_HR_LAG_SECS
+        if nxt is not None:
+            hr_end = min(hr_end, nxt)
+        hrs = [h for ts, h in points if start <= ts < hr_end]
+        rest = raw[i + 1] if i + 1 < len(raw) and raw[i + 1].get("setType") == "REST" else None
+        name, confidence = _exercise_label(s.get("exercises"))
+        grams = s.get("weight")
+        sets.append({
+            "set": len(sets) + 1,
+            "start": mmss(start - t0),
+            "exercise": name,
+            "exercise_confidence_pct": confidence,
+            "reps": s.get("repetitionCount"),
+            "weight_lbs": round(grams / GRAMS_PER_POUND * 2) / 2 if grams else None,
+            "duration_secs": safe_round(dur, 0),
+            "start_hr": hrs[0] if hrs else None,
+            "peak_hr": max(hrs) if hrs else None,
+            "rest_after_secs": safe_round(rest.get("duration"), 0) if rest and rest.get("duration") is not None else None,
+        })
+
+    # Consecutive sets of the same exercise, rolled up
+    exercises = []
+    for st in sets:
+        if exercises and exercises[-1]["exercise"] == st["exercise"]:
+            ex = exercises[-1]
+        else:
+            ex = {"exercise": st["exercise"], "sets": 0, "total_reps": 0, "volume_lbs": 0, "top_weight_lbs": None, "peak_hr": None}
+            exercises.append(ex)
+        ex["sets"] += 1
+        ex["total_reps"] += st["reps"] or 0
+        ex["volume_lbs"] += (st["reps"] or 0) * (st["weight_lbs"] or 0)
+        if st["weight_lbs"] is not None:
+            ex["top_weight_lbs"] = max(ex["top_weight_lbs"] or 0, st["weight_lbs"])
+        if st["peak_hr"] is not None:
+            ex["peak_hr"] = max(ex["peak_hr"] or 0, st["peak_hr"])
+
+    return {
+        "total_sets": len(sets),
+        "total_reps": sum(s["reps"] or 0 for s in sets),
+        "total_volume_lbs": sum(e["volume_lbs"] for e in exercises),
+        "exercises": exercises,
+        "sets": sets,
+    }
+
+
 def build_workout_record(client, act):
     act_id = act.get("activityId")
     activity_name = act.get("activityName", "Workout")
@@ -305,6 +385,10 @@ def build_workout_record(client, act):
             **elevation,
             "cadence_rpm": safe_round(act.get("averageBikingCadenceInRpm", None)),
         }
+    elif activity_type == "strength_training":
+        strength = _strength_sets(client, act_id)
+        if strength:
+            workout_record["strength"] = strength
 
     avg_power = act.get("averagePower")
     if avg_power:

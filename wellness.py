@@ -4,7 +4,7 @@ import time
 import logging
 from datetime import datetime, timedelta, timezone
 
-from records import safe_round, _try, METERS_PER_MILE
+from records import safe_round, _try, METERS_PER_MILE, GRAMS_PER_POUND
 from store import activities_path, wellness_path, read_jsonl, write_jsonl
 
 
@@ -267,8 +267,33 @@ def _add_load_estimates(records, history=()):
         tl["garmin_reported"] = tl.pop("garmin_reported", garmin)
 
 
+WEIGHT_SOURCES = {"MFP": "MyFitnessPal", "MANUAL": "Manual entry", "USER_SETTING": "Garmin profile setting"}
+
+
+def _weigh_ins(client, start, end):
+    """Each day's latest weigh-in (MyFitnessPal, scale or manual), keyed by date. One call for the whole range."""
+    data = _try("weigh-ins", f"{start}..{end}", lambda: client.get_weigh_ins(start.isoformat(), end.isoformat()), {}) or {}
+    result = {}
+    for day in data.get("dailyWeightSummaries") or []:
+        w = day.get("latestWeight") or {}
+        if not w.get("weight"):
+            continue
+        delta = w.get("weightDelta")
+        result[day["summaryDate"]] = {
+            "lbs": safe_round(w["weight"] / GRAMS_PER_POUND, 1),
+            "change_since_last_lbs": safe_round(delta / GRAMS_PER_POUND, 1) if delta is not None else None,
+            "body_fat_pct": w.get("bodyFat"),
+            "muscle_mass_lbs": safe_round(w["muscleMass"] / GRAMS_PER_POUND, 1) if w.get("muscleMass") else None,
+            "bmi": safe_round(w.get("bmi"), 1) if w.get("bmi") else None,
+            "entries_that_day": day.get("numOfWeightEntries"),
+            "source": WEIGHT_SOURCES.get(w.get("sourceType"), w.get("sourceType")),
+        }
+    return result
+
+
 def sync_wellness(client, start, end):
     """Rebuild wellness lines for every date from start to end (inclusive) and merge them into the year files."""
+    weights = _weigh_ins(client, start, end)
     by_year = {}
     total_days = (end - start).days + 1
     day = start
@@ -276,6 +301,7 @@ def sync_wellness(client, start, end):
         date_str = day.isoformat()
         record = build_daily_wellness(client, date_str)
         if record:
+            record["body_weight"] = weights.get(date_str)
             by_year.setdefault(day.year, {})[date_str] = record
         if n % 30 == 0 or n == total_days:
             logging.info(f"Wellness progress: {n}/{total_days} days fetched (through {date_str})")
